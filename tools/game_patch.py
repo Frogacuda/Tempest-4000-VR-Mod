@@ -86,6 +86,17 @@ def patch(binary):
     if hashlib.sha256(binary).hexdigest() != STEAM_EXE_SHA256:
         raise ValueError("Expected the supported Win10 Steam executable.")
     pe = PeLayout(binary)
+
+    def write(address, expected, replacement):
+        offset = pe.offset(address - pe.base)
+        if binary[offset:offset + len(expected)] != expected:
+            raise ValueError(f"Unexpected bytes at {address:#x}")
+        binary[offset:offset + len(expected)] = replacement
+
+    write_vr_changes(pe, write)
+
+
+def write_vr_changes(pe, write):
     imports = [
         "_T4kGraphicsFactory@8", "T4kBeginXr", "T4kCopyXr", "T4kXrCamera", "T4kChooseXrSize",
         "T4kConfigureStartup", "T4kXrOverlay", "T4kSetGameplayStep", "_T4kReadGamepad@8",
@@ -94,12 +105,6 @@ def patch(binary):
     ]
     iat = add_bridge_imports(pe, imports)
     code = bytearray()
-
-    def write(address, expected, replacement):
-        offset = pe.offset(address - pe.base)
-        if binary[offset:offset + len(expected)] != expected:
-            raise ValueError(f"Unexpected bytes at {address:#x}")
-        binary[offset:offset + len(expected)] = replacement
 
     def relative(opcode, target, origin):
         return bytes((opcode,)) + struct.pack("<i", target - origin - 5)
