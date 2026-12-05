@@ -1,6 +1,7 @@
 # Tempest 4000 VR
 
-An unofficial OpenXR mod for the Windows Steam edition of **Tempest 4000**. It renders the playfield and HUD in stereo, tracks head movement, and adds a separate **Tempest 4000 VR** entry to your Steam library. Use the original **Tempest 4000** entry for desktop play.
+An unofficial OpenXR mod for the Windows Steam edition of **Tempest 4000**. It implements full native headset and controller support through OpenXR. It installs by adding a second entry to your Steam game list called  **Tempest 4000 VR** entry to your Steam library. 
+Use the original **Tempest 4000** entry for desktop play.
 
 ## Install and play
 
