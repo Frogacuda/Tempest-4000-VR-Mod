@@ -62,9 +62,12 @@ def main():
     with TemporaryDirectory() as temporary:
         diff = Path(temporary) / "t4k.patch"
         diff.write_bytes(patch_resource(args.game))
+        notices = Path(temporary) / "ThirdPartyNotices.txt"
+        notices.write_bytes((ROOT / "LICENSE").read_bytes().rstrip() + b"\n\n" +
+                            (ROOT / "ThirdPartyNotices.txt").read_bytes())
         subprocess.run([
             str(csc), "/nologo", "/target:winexe", "/optimize+",
-            f"/resource:{ROOT / 'ThirdPartyNotices.txt'},ThirdPartyNotices.txt",
+            f"/resource:{notices},ThirdPartyNotices.txt",
             "/reference:System.Windows.Forms.dll",
             "/reference:System.Drawing.dll",
             "/reference:System.Web.Extensions.dll",

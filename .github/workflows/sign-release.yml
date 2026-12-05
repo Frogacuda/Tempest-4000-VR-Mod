@@ -1,0 +1,104 @@
+name: Build and sign the v1.0.1 installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sign-release.yml'
+      - 'tools/**'
+      - 'installer/**'
+      - 'src/**'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Request SignPath production signing and replace the existing v1.0.1 installer
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tempest-v101-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the v1.0.1 game and launcher sources
+        shell: pwsh
+        run: |
+          git diff --exit-code 749ee411753413fea23178d9b6d38c060463eb1e HEAD -- src installer CMakeLists.txt ThirdPartyNotices.txt
+          exit $LASTEXITCODE
+      - run: cmake -S . -B build -A Win32
+      - run: cmake --build build --config Release --target t4k_xr_preflight
+      - run: python tools/package.py build/Release/t4k_openxr.dll "dist/Tempest 4000 VR Setup.exe"
+      - name: Upload the installer for testing and signing
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-v1.0.1
+          path: dist/Tempest 4000 VR Setup.exe
+          if-no-files-found: error
+    outputs:
+      artifact: ${{ steps.unsigned.outputs.artifact-id }}
+
+  sign:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: windows-2022
+    environment: signpath
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Request the project's release signature
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Save the signed installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-v1.0.1
+          path: signed/Tempest 4000 VR Setup.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
+    runs-on: windows-2022
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the signed installer from this run
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_SUBJECT: ${{ vars.SIGNPATH_SIGNER_SUBJECT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($kind in 'unsigned','signed') {
+            gh run download $env:GITHUB_RUN_ID --name "$kind-v1.0.1" --dir $kind
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed.' }
+          }
+          ./tools/verify_signed.ps1 -Unsigned 'unsigned/Tempest 4000 VR Setup.exe' -Signed 'signed/Tempest 4000 VR Setup.exe' -SignerSubject $env:SIGNER_SUBJECT
+      - name: Update the existing release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_signed.py "signed/Tempest 4000 VR Setup.exe"

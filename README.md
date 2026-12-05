@@ -61,3 +61,17 @@ Get-Content .\dist\package-check.txt
 ```
 
 The installer contains the bridge, a runtime check, and a patch for the supported executable. It reads the game and artwork from the player's own Steam installation. Third-party component notices are included in the repository and installed alongside the mod. [Third-party notices](ThirdPartyNotices.txt)
+
+GitHub Actions builds the installer on a hosted Windows runner. Omitting the game folder from the packaging command generates the same patch from the published layout of Steam build 3286015. The packaging tool checks its SHA-256 against the patch verified with the retail executable.
+
+## License
+
+The mod's original source code and documentation are available under the [MIT License](LICENSE). Tempest 4000 and its game assets retain their respective owners' rights. The bundled OpenXR loader retains its [third-party license](ThirdPartyNotices.txt).
+
+## Code signing policy
+
+[Frogacuda](https://github.com/Frogacuda) maintains the repository, reviews contributions and approves production signing requests. The signing workflow builds the installer from source on GitHub-hosted Windows runners. Production signing requires approval of the specific build. After signing, the release job verifies the Windows publisher, timestamp and installer contents before updating the download and its checksum.
+
+The mod writes diagnostics locally. It relies on the player's installed Steam client and OpenXR runtime for their respective services. Steam's online services are covered by the [Steam privacy policy](https://store.steampowered.com/privacy_agreement/).
+
+The free signing provider selected for this project is [SignPath.io](https://about.signpath.io/), with a certificate from [SignPath Foundation](https://signpath.org/). Enrollment and a valid Windows signature are required before a build can be published as signed. [Signing setup](.github/signpath/README.md)
