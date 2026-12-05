@@ -43,6 +43,15 @@ def rename(asset, name):
     gh("api", "-X", "PATCH", f"repos/{REPO}/releases/assets/{asset['id']}", "-f", "name=" + name)
 
 
+def link_policy():
+    release = json.loads(gh("api", f"repos/{REPO}/releases/tags/{TAG}"))
+    url = f"https://github.com/{REPO}#code-signing-policy"
+    body = release.get("body") or ""
+    if url not in body:
+        updated = body.rstrip() + f"\n\n[Code signing policy]({url})"
+        gh("api", "-X", "PATCH", f"repos/{REPO}/releases/{release['id']}", "-f", "body=" + updated)
+
+
 def promote(folder, desired):
     # Keep both original assets on GitHub until the new pair has been verified.
     # Stable staging names also let a retry resume after an interrupted rename.
@@ -104,6 +113,7 @@ def main():
                 f"{ORIGINAL[SOURCE]}  {SOURCE}\r\n").encode("ascii")
         (folder / ("pending-" + SUMS)).write_bytes(sums)
         promote(folder, {EXE: signed_hash, SUMS: hashlib.sha256(sums).hexdigest()})
+        link_policy()
 
 
 if __name__ == "__main__":
