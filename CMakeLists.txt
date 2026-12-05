@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Tempest4000VR VERSION 1.0.0 LANGUAGES C CXX)
+project(Tempest4000VR VERSION 1.0.1 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Tempest 4000 requires a Win32 build with the Microsoft C++ toolchain.")

@@ -9,6 +9,7 @@ using Microsoft.Win32.SafeHandles;
 internal static class SteamVrHandoff
 {
     private const int UtilityApplication = 4;
+    private const int BackgroundApplication = 3;
     private const uint LoadWithDependencies = 0x00001100;
     private const string ApplicationsInterface = "FnTable:IVRApplications_008";
     private const int RegisterManifest = 0;
@@ -59,17 +60,29 @@ internal static class SteamVrHandoff
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint GetApplicationProcessId([MarshalAs(UnmanagedType.LPStr)] string key);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FindOverlay([MarshalAs(UnmanagedType.LPStr)] string key, out ulong handle);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private delegate bool GetBool([MarshalAs(UnmanagedType.LPStr)] string section,
+        [MarshalAs(UnmanagedType.LPStr)] string key, out int error);
+
     internal static string LaunchOpenXr(string runtime, string manifest, string key, Action<string> log)
     {
-        return WithApplications(runtime, applications =>
+        return WithApplications(runtime, BackgroundApplication, (applications, getInterface) =>
         {
-            var register = (AddManifest)Marshal.GetDelegateForFunctionPointer(
-                Marshal.ReadIntPtr(applications, RegisterManifest * IntPtr.Size), typeof(AddManifest));
-            int error = register(manifest, true);
-            if (error != 0) return "SteamVR manifest registration returned " + error + ".";
+            WaitForSteamClient(getInterface, log);
+            if (manifest != null)
+            {
+                var register = (AddManifest)Marshal.GetDelegateForFunctionPointer(
+                    Marshal.ReadIntPtr(applications, RegisterManifest * IntPtr.Size), typeof(AddManifest));
+                int registration = register(manifest, true);
+                if (registration != 0) return "SteamVR manifest registration returned " + registration + ".";
+            }
             var launch = (Launch)Marshal.GetDelegateForFunctionPointer(
                 Marshal.ReadIntPtr(applications, LaunchRegisteredApplication * IntPtr.Size), typeof(Launch));
-            error = launch(key);
+            int error = launch(key);
             if (error == ApplicationAlreadyRunning)
             {
                 var processId = (GetApplicationProcessId)Marshal.GetDelegateForFunctionPointer(
@@ -82,8 +95,52 @@ internal static class SteamVrHandoff
                     return "SteamVR still has Tempest 4000 VR marked as running. Close any open copy of the game. " +
                         "If it is already closed, restart SteamVR and try again (106).";
             }
-            return error == 0 || error == ApplicationAlreadyStarting ? null : "SteamVR application launch returned " + error + ".";
+            if (error == ApplicationAlreadyStarting)
+            {
+                log("SteamVR reports the registered scene is already starting.");
+                return null;
+            }
+            if (error != 0) return "SteamVR application launch returned " + error + ".";
+            log("SteamVR accepted the VR launch for " + key + ".");
+            return null;
         });
+    }
+
+    private static void WaitForSteamClient(GetInterface getInterface, Action<string> log)
+    {
+        // On a cold start the Steam client connects to the compositor and publishes
+        // its library overlay before the game creates a window. The system dashboard
+        // and the game's desktop frame may only appear after the scene starts.
+        int error;
+        IntPtr overlays = getInterface("FnTable:IVROverlay_027", out error);
+        if (error != 0 || overlays == IntPtr.Zero) return;
+        var find = (FindOverlay)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(overlays), typeof(FindOverlay));
+        const string libraryOverlay = "valve.steam.gamepadui.main";
+        ulong handle;
+        if (find(libraryOverlay, out handle) == 0) return;
+
+        IntPtr settings = getInterface("FnTable:IVRSettings_003", out error);
+        if (error == 0 && settings != IntPtr.Zero)
+        {
+            const int readBool = 5;
+            var read = (GetBool)Marshal.GetDelegateForFunctionPointer(
+                Marshal.ReadIntPtr(settings, readBool * IntPtr.Size), typeof(GetBool));
+            if ((!read("steamvr", "startDashboardFromAppLaunch", out error) && error == 0) ||
+                (!read("dashboard", "enableDashboard", out error) && error == 0) ||
+                (!read("dashboard", "autoShowGameTheater", out error) && error == 0)) return;
+        }
+
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 15000)
+        {
+            if (find(libraryOverlay, out handle) == 0)
+            {
+                log("Steam's VR library connected after " + clock.ElapsedMilliseconds + " ms.");
+                return;
+            }
+            Thread.Sleep(100);
+        }
+        log("Steam's VR library was unavailable after 15 seconds. Continuing the registered VR launch.");
     }
 
     private static bool RestoreDashboardIdentity(IntPtr applications, string runtime, string key,
@@ -120,7 +177,7 @@ internal static class SteamVrHandoff
 
     internal static string Identify(string runtime, Process game, string stockKey, string shortcutKey)
     {
-        return WithApplications(runtime, applications =>
+        return WithApplications(runtime, UtilityApplication, (applications, getInterface) =>
         {
             var getKey = (GetProcessKey)Marshal.GetDelegateForFunctionPointer(
                 Marshal.ReadIntPtr(applications, ReadProcessKey * IntPtr.Size), typeof(GetProcessKey));
@@ -149,7 +206,7 @@ internal static class SteamVrHandoff
         });
     }
 
-    private static string WithApplications(string runtime, Func<IntPtr, string> action)
+    private static string WithApplications(string runtime, int applicationType, Func<IntPtr, GetInterface, string> action)
     {
         string architecture = IntPtr.Size == 8 ? "win64" : "win32";
         string library = Path.Combine(Path.GetDirectoryName(runtime), "bin", architecture, "openvr_api.dll");
@@ -169,13 +226,13 @@ internal static class SteamVrHandoff
             var getInterface = (GetInterface)Marshal.GetDelegateForFunctionPointer(interfaceAddress, typeof(GetInterface));
             shutdown = (Shutdown)Marshal.GetDelegateForFunctionPointer(shutdownAddress, typeof(Shutdown));
             int error;
-            initialize(out error, UtilityApplication, IntPtr.Zero);
-            if (error != 0) return "OpenVR utility initialization returned " + error + ".";
+            initialize(out error, applicationType, IntPtr.Zero);
+            if (error != 0) return "OpenVR initialization returned " + error + ".";
             initialized = true;
             IntPtr applications = getInterface(ApplicationsInterface, out error);
             if (error != 0 || applications == IntPtr.Zero) return "OpenVR applications interface unavailable.";
 
-            return action(applications);
+            return action(applications, getInterface);
         }
         finally
         {

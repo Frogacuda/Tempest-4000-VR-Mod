@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Tempest 4000 VR Setup")]
 [assembly: AssemblyProduct("Tempest 4000 VR")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 internal static class Program
 {
@@ -32,6 +32,8 @@ internal static class Program
     private const string NativeLauncher = "Tempest 4000 VR Runtime.exe";
     private const string NativeManifest = "tempest4000-openxr.vrmanifest";
     private const string NativeKey = "local.tempest4000.openxr";
+    private const string GameMutex = @"Local\Tempest4000OpenXRInstaller";
+    private const string RegisteredLauncherReady = @"Local\Tempest4000OpenXRShortcutReady";
     private static readonly string InstallRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Name);
 
@@ -44,22 +46,33 @@ internal static class Program
             // SteamVR starts a separate launcher that acquires the game mutex.
             bool launchVr = args.SequenceEqual(new[] { "--launch-vr" });
             string selectedRuntime = null;
+            uint? libraryShortcut = null;
             if (launchVr)
             {
+                libraryShortcut = InstalledShortcutId(InstalledBuild());
+                bool fromSteamVr = libraryShortcut.HasValue && string.Equals(
+                    Environment.GetEnvironmentVariable("STEAMVR_APPKEY"), ShortcutKey(libraryShortcut.Value), StringComparison.Ordinal);
                 bool isSteamVr;
-                selectedRuntime = SelectRuntime(true, out isSteamVr);
+                selectedRuntime = SelectRuntime(true, out isSteamVr, fromSteamVr);
                 if (isSteamVr)
                 {
-                    LaunchThroughSteamVr(selectedRuntime);
-                    return 0;
+                    // A desktop launch asks SteamVR to start the same entry used by its VR library.
+                    // SteamVR supplies that entry's key when it calls us back.
+                    if (!fromSteamVr)
+                        return LaunchThroughSteamVr(selectedRuntime, libraryShortcut) ? 0 : 1;
                 }
+                else libraryShortcut = null;
             }
-            using (var guard = new Mutex(false, @"Local\Tempest4000OpenXRInstaller"))
+            using (var guard = new Mutex(false, GameMutex))
             {
-                if (!guard.WaitOne(0)) throw new InvalidOperationException("Tempest 4000 VR is already running or updating.");
+                if (!Acquire(guard, 0)) throw new InvalidOperationException("Tempest 4000 VR is already running or updating.");
                 try
                 {
-                    if (launchVr) return Play(selectedRuntime);
+                    if (launchVr)
+                    {
+                        if (libraryShortcut.HasValue) AcknowledgeRegisteredLaunch();
+                        return Play(selectedRuntime, false, libraryShortcut);
+                    }
                     bool steamVr;
                     if (args.SequenceEqual(new[] { "--play" }))
                     {
@@ -68,6 +81,7 @@ internal static class Program
                     }
                     if ((args.Length == 2 || args.Length == 3) && args[0] == "--play" && args[1] == "--registered-steamvr")
                     {
+                        AcknowledgeRegisteredLaunch();
                         var installed = SteamVrRuntimes(SteamPath());
                         string runtime = args.Length == 2 ? installed.FirstOrDefault() :
                             installed.FirstOrDefault(path => string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase));
@@ -175,7 +189,7 @@ internal static class Program
             Path.GetFullPath(Path.Combine(library, "steamapps", "common", "SteamVR", "steamxr_win32.json"))).Where(File.Exists);
     }
 
-    private static string SelectRuntime(bool registeredLaunch, out bool isSteamVr)
+    private static string SelectRuntime(bool registeredLaunch, out bool isSteamVr, bool steamVrOnly = false)
     {
         if (Process.GetProcessesByName("steam").Length == 0)
             throw new InvalidOperationException("Open Steam, then select Tempest 4000 VR in your library.");
@@ -194,25 +208,80 @@ internal static class Program
         foreach (string runtime in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             isSteamVr = runtime != null && installed.Contains(runtime, StringComparer.OrdinalIgnoreCase);
+            if (steamVrOnly && !isSteamVr) continue;
             if ((registeredLaunch && isSteamVr && Process.GetProcessesByName("vrserver").Length != 0) ||
                 VerifyRuntime(folder, runtime, isSteamVr)) return runtime;
         }
         throw new InvalidOperationException("A 32-bit OpenXR runtime could not start. Check that your headset and SteamVR are ready.");
     }
 
-    private static void LaunchThroughSteamVr(string runtime)
+    private static string ShortcutKey(uint id)
+    {
+        return "steam.app." + id.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static bool LaunchThroughSteamVr(string runtime, uint? shortcut)
     {
         if (Process.GetProcessesByName("Tempest4000").Length != 0)
             throw new InvalidOperationException("Tempest 4000 is already running.");
         string folder = InstalledBuild();
-        string manifest = Path.Combine(InstallRoot, NativeManifest);
-        byte[] configured = MakeNativeManifest(runtime);
-        if (!File.Exists(manifest) || !File.ReadAllBytes(manifest).SequenceEqual(configured))
-            ReplaceFile(manifest, configured, false);
-        string error = SteamVrHandoff.LaunchOpenXr(runtime, manifest, NativeKey,
-            message => WriteSteamVrLaunchLog(folder, message));
-        WriteSteamVrLaunchLog(folder, error ?? "SteamVR accepted the OpenXR launch request.");
-        if (error != null) throw new InvalidOperationException(error);
+        Action<string> log = message => WriteSteamVrLaunchLog(folder, message);
+        return FollowRegisteredLaunch(() =>
+        {
+            string manifest = null;
+            if (!shortcut.HasValue)
+            {
+                manifest = Path.Combine(InstallRoot, NativeManifest);
+                byte[] configured = MakeNativeManifest(runtime);
+                if (!File.Exists(manifest) || !File.ReadAllBytes(manifest).SequenceEqual(configured))
+                    ReplaceFile(manifest, configured, false);
+            }
+            string key = shortcut.HasValue ? ShortcutKey(shortcut.Value) : NativeKey;
+            string error = SteamVrHandoff.LaunchOpenXr(runtime, manifest, key, log);
+            if (error != null)
+            {
+                log(error);
+                throw new InvalidOperationException(error);
+            }
+        }, log, 60000);
+    }
+
+    // Steam tracks the non-Steam shortcut by this process. SteamVR starts the
+    // registered launcher separately, and that launcher owns GameMutex until Play returns.
+    private static bool FollowRegisteredLaunch(Action launch, Action<string> log, int startupTimeoutMs)
+    {
+        bool first;
+        using (var started = new EventWaitHandle(false, EventResetMode.ManualReset, RegisteredLauncherReady, out first))
+        using (var game = new Mutex(false, GameMutex))
+        {
+            if (!first) throw new InvalidOperationException("Tempest 4000 VR is already launching or running.");
+            launch();
+            if (!started.WaitOne(startupTimeoutMs))
+            {
+                log("The registered launcher did not acknowledge the shortcut before the startup timeout.");
+                return false;
+            }
+            log("Keeping the Steam library shortcut active for the registered game.");
+            Acquire(game, Timeout.Infinite);
+            game.ReleaseMutex();
+            log("The registered launcher finished. Closing the Steam library shortcut.");
+            return true;
+        }
+    }
+
+    private static bool Acquire(Mutex mutex, int timeoutMs)
+    {
+        try { return mutex.WaitOne(timeoutMs); }
+        catch (AbandonedMutexException) { return true; } // Windows transferred ownership after the previous owner exited.
+    }
+
+    private static void AcknowledgeRegisteredLaunch()
+    {
+        EventWaitHandle started;
+        if (EventWaitHandle.TryOpenExisting(RegisteredLauncherReady, out started))
+        {
+            using (started) started.Set();
+        }
     }
 
     private static string InstalledBuild()
@@ -236,7 +305,7 @@ internal static class Program
         }
     }
 
-    private static int Play(string runtime, bool identifyShortcut = false)
+    private static int Play(string runtime, bool identifyShortcut = false, uint? libraryShortcut = null)
     {
         string folder = InstalledBuild();
         if (Process.GetProcessesByName("steam").Length == 0)
@@ -245,37 +314,75 @@ internal static class Program
         game.EnvironmentVariables["T4K_XR_PREFLIGHT_PASSED"] = "1";
         game.EnvironmentVariables["SteamAppId"] = AppId;
         game.EnvironmentVariables["SteamGameId"] = AppId;
+        uint? shortcut = libraryShortcut ?? (identifyShortcut ? InstalledShortcutId(folder) : null);
+        if (libraryShortcut.HasValue)
+        {
+            // Steamworks uses the retail app ID. The library tracks a non-Steam
+            // shortcut by its 64-bit game ID, including the shortcut type field.
+            ulong gameId = ((ulong)libraryShortcut.Value << 32) | 0x02000000UL;
+            game.EnvironmentVariables["SteamGameId"] = gameId.ToString(CultureInfo.InvariantCulture);
+            game.EnvironmentVariables["STEAMVR_APPKEY"] = ShortcutKey(libraryShortcut.Value);
+        }
         using (var process = Process.Start(game))
         {
             WriteSteamVrLaunchLog(folder, "Started game PID " + process.Id + " with " + (runtime ?? "the system OpenXR runtime") + ".");
-            if (identifyShortcut) TrySteamVrHandoff(SteamPath(), folder, runtime, process);
+            if (shortcut.HasValue && identifyShortcut)
+            {
+                string key = ShortcutKey(shortcut.Value);
+                try { WriteSteamVrLaunchLog(folder, SteamVrHandoff.Identify(runtime, process, "steam.app." + AppId, key)); }
+                catch (Exception error) { WriteSteamVrLaunchLog(folder, "SteamVR application handoff unavailable. " + error.Message); }
+            }
             process.WaitForExit();
             WriteSteamVrLaunchLog(folder, "Game PID " + process.Id + " exited with code " + process.ExitCode + ".");
             return process.ExitCode;
         }
     }
 
-    private static void TrySteamVrHandoff(string steam, string folder, string runtime, Process game)
+    private static uint? InstalledShortcutId(string folder)
     {
-        string result;
         try
         {
-            string target = "\"" + Path.Combine(InstallRoot, Name + ".exe") + "\"";
-            var entries = ShortcutFile.Read(File.ReadAllBytes(ShortcutPath(steam)));
-            var entry = entries.Select(field => (List<ShortcutField>)field.Value)
-                .SingleOrDefault(fields => string.Equals(ShortcutFile.Get(fields, "Exe") as string,
-                    target, StringComparison.OrdinalIgnoreCase));
-            if (entry == null || !(ShortcutFile.Get(entry, "appid") is int))
-                return;
-            uint shortcutId = unchecked((uint)(int)ShortcutFile.Get(entry, "appid"));
-            string key = "steam.app." + shortcutId.ToString(CultureInfo.InvariantCulture);
-            result = SteamVrHandoff.Identify(runtime, game, "steam.app." + AppId, key);
+            string manifest = Path.Combine(SteamPath(), "config", "steamapps.vrmanifest");
+            string launcher = Path.Combine(InstallRoot, Name + ".exe");
+            uint? shortcut = ReadSteamVrShortcut(File.ReadAllText(manifest), launcher);
+            if (!shortcut.HasValue) WriteSteamVrLaunchLog(folder, "Steam has not registered the VR library shortcut.");
+            return shortcut;
         }
         catch (Exception error)
         {
-            result = "SteamVR application handoff unavailable. " + error.Message;
+            WriteSteamVrLaunchLog(folder, "Could not read Steam's VR shortcut identity. " + error.Message);
         }
-        WriteSteamVrLaunchLog(folder, result);
+        return null;
+    }
+
+    private sealed class VrLibrary
+    {
+        public VrEntry[] applications { get; set; }
+    }
+
+    private sealed class VrEntry
+    {
+        public string app_key { get; set; }
+        public string launch_type { get; set; }
+        public string binary_path_windows { get; set; }
+        public string arguments { get; set; }
+    }
+
+    private static uint? ReadSteamVrShortcut(string json, string launcher)
+    {
+        var library = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<VrLibrary>(json);
+        if (library == null || library.applications == null) return null;
+        const string prefix = "steam.app.";
+        foreach (var entry in library.applications)
+        {
+            if (entry == null || entry.launch_type != "binary" || entry.arguments != "--launch-vr" ||
+                !string.Equals(entry.binary_path_windows, launcher, StringComparison.OrdinalIgnoreCase) ||
+                entry.app_key == null || !entry.app_key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            uint id;
+            if (uint.TryParse(entry.app_key.Substring(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture,
+                out id) && (id & 0x80000000u) != 0) return id;
+        }
+        return null;
     }
 
     private static void WriteSteamVrLaunchLog(string folder, string message)

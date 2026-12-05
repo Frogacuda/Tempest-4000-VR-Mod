@@ -1,13 +1,13 @@
 # Tempest 4000 VR
 
-An unofficial OpenXR mod for the Windows Steam edition of **Tempest 4000**. It implements full native headset and controller support through OpenXR. It installs by adding a second entry to your Steam game list called  **Tempest 4000 VR** entry to your Steam library. 
+An unofficial OpenXR mod for the Windows Steam edition of **Tempest 4000**. It implements full native headset and controller support through OpenXR. It adds a second entry called **Tempest 4000 VR** to your Steam library.
 Use the original **Tempest 4000** entry for desktop play.
 
 ## Install and play
 
 1. Install Tempest 4000 and SteamVR through Steam. The mod supports the game's **Win10** executable from Steam build **3286015**.
 2. Download **Tempest 4000 VR Setup.exe** from the release. Exit Steam completely, run the installer, and confirm the installation. Setup finds the game in your Steam libraries and creates a VR copy under `%LOCALAPPDATA%\Tempest 4000 VR`.
-3. Connect your headset, open Steam, and launch **Tempest 4000 VR**. Sit where you want to play and face forward as the game starts.
+3. Connect your headset and launch **Tempest 4000 VR** from desktop Steam or your SteamVR library. You can start it from desktop Steam with SteamVR closed. Sit where you want to play and face forward as the game starts.
 
 The game uses the eye resolution, field of view, and timing supplied by OpenXR. To change the render resolution in SteamVR, adjust the resolution setting and relaunch the game. The VR entry skips the desktop resolution picker.
 
